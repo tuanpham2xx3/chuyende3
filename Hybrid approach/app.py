@@ -5,7 +5,6 @@ from surprise.model_selection import train_test_split
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.tree import DecisionTreeClassifier, export_text
-import shap
 
 # Load datasets
 ratings = pd.read_csv('ratings.csv')
@@ -18,7 +17,7 @@ tags_agg = tags.groupby('movieId')['tag'].apply(lambda x: ' '.join(x)).reset_ind
 movies = movies.merge(tags_agg, on='movieId', how='left')
 movies['tag'] = movies['tag'].fillna('')  # Fill NaN tags
 movies['content'] = movies['genres'] + ' ' + movies['tag']  # Combine genres and tags
-alpha =0.7
+alpha = 0.7
 
 # Step 2: Build Collaborative Filtering Model
 reader = Reader(rating_scale=(0.5, 5.0))
@@ -45,63 +44,85 @@ def hybrid_recommend(user_id, top_n=5, alpha=0.7):
     """
     Recommend top N movies based on a hybrid of collaborative filtering and content similarity.
     """
-    rated_movies = ratings[ratings['userId'] == user_id]['movieId'].unique()
-    recommendations = []
+    try:
+        rated_movies = ratings[ratings['userId'] == user_id]['movieId'].unique()
+        recommendations = []
 
-    for movie_id in movies['movieId'].unique():
-        if movie_id not in rated_movies:
-            # Collaborative filtering prediction
-            cf_pred = cf_model.predict(user_id, movie_id).est
+        for movie_id in movies['movieId'].unique():
+            if movie_id not in rated_movies:
+                # Collaborative filtering prediction
+                cf_pred = cf_model.predict(user_id, movie_id).est
 
-            # Content-based similarity score
-            movie_idx = movie_id_to_index[movie_id]
-            unrated_indices = [movie_id_to_index[mid] for mid in rated_movies if mid in movie_id_to_index]
-            content_pred = np.mean(content_similarity[movie_idx][unrated_indices]) if unrated_indices else 0
+                # Content-based similarity score
+                if movie_id in movie_id_to_index:
+                    movie_idx = movie_id_to_index[movie_id]
+                    unrated_indices = [movie_id_to_index[mid] for mid in rated_movies if mid in movie_id_to_index]
+                    content_pred = np.mean(content_similarity[movie_idx][unrated_indices]) if unrated_indices else 0
+                else:
+                    content_pred = 0
 
-            # Hybrid score
-            hybrid_score = alpha * cf_pred + (1 - alpha) * content_pred
-            recommendations.append((movie_id, hybrid_score))
+                # Hybrid score
+                hybrid_score = alpha * cf_pred + (1 - alpha) * content_pred
+                recommendations.append((movie_id, hybrid_score))
 
-    # Sort and return top recommendations
-    recommendations = sorted(recommendations, key=lambda x: x[1], reverse=True)[:top_n]
-    return [(movies[movies['movieId'] == movie_id]['title'].values[0], score,movie_id) for movie_id, score in recommendations]
+        # Sort and return top recommendations
+        recommendations = sorted(recommendations, key=lambda x: x[1], reverse=True)[:top_n]
+        return [(movies[movies['movieId'] == movie_id]['title'].values[0], score, movie_id) 
+                for movie_id, score in recommendations if len(movies[movies['movieId'] == movie_id]) > 0]
+    except Exception as e:
+        print(f"Error generating recommendations for user {user_id}: {str(e)}")
+        return []
 
 # Step 5: Explainability
 def explain_hybrid_recommendations(user_id, top_movies, rated_movies, alpha=0.7):
     """
     Explain the hybrid recommendations by breaking down scores into components.
     """
-    for title, score , _ in top_movies:
-        movie_id = movies[movies['title'] == title]['movieId'].values[0]
-        cf_score = cf_model.predict(user_id, movie_id).est
-        movie_idx = movie_id_to_index[movie_id]
-        unrated_indices = [movie_id_to_index[mid] for mid in rated_movies if mid in movie_id_to_index]
-        content_score = np.mean(content_similarity[movie_idx][unrated_indices]) if unrated_indices else 0
+    for title, score, _ in top_movies:
+        try:
+            movie_data = movies[movies['title'] == title]
+            if len(movie_data) == 0:
+                print(f"Warning: Movie '{title}' not found in database.")
+                continue
+            movie_id = movie_data['movieId'].values[0]
+            cf_score = cf_model.predict(user_id, movie_id).est
+            
+            if movie_id in movie_id_to_index:
+                movie_idx = movie_id_to_index[movie_id]
+                unrated_indices = [movie_id_to_index[mid] for mid in rated_movies if mid in movie_id_to_index]
+                content_score = np.mean(content_similarity[movie_idx][unrated_indices]) if unrated_indices else 0
+            else:
+                content_score = 0
 
-        print(f"Recommended: {title}")
-        print(f" - Hybrid Score: {score:.2f}")
-        print(f"   - Collaborative Filtering: {cf_score:.2f} ({alpha * 100:.0f}%)")
-        print(f"   - Content-Based Filtering: {content_score:.2f} ({(1 - alpha) * 100:.0f}%)\n")
+            print(f"Recommended: {title}")
+            print(f" - Hybrid Score: {score:.2f}")
+            print(f"   - Collaborative Filtering: {cf_score:.2f} ({alpha * 100:.0f}%)")
+            print(f"   - Content-Based Filtering: {content_score:.2f} ({(1 - alpha) * 100:.0f}%)\n")
+        except Exception as e:
+            print(f"Error explaining recommendation for '{title}': {str(e)}\n")
 
 
 
 
-def decision_tree_explanation(movie_id):
+def decision_tree_explanation(movie_id, tree_model, vectorizer):
     """
     Explain recommendations using decision tree rules for a specific movie.
     """
-    movie_content = vectorizer.transform(movies[movies['movieId'] == movie_id]['content'])
-    decision_path = tree_model.decision_path(movie_content)
+    try:
+        movie_content = vectorizer.transform(movies[movies['movieId'] == movie_id]['content'])
+        decision_path = tree_model.decision_path(movie_content)
 
-    rules = export_text(tree_model, feature_names=vectorizer.get_feature_names_out())
-    print(f"Decision Rules for Movie ID {movie_id} Recommendation:")
-    print(rules)
+        rules = export_text(tree_model, feature_names=vectorizer.get_feature_names_out())
+        print(f"Decision Rules for Movie ID {movie_id} Recommendation:")
+        print(rules)
 
-    # Show which rules were applied for the specific movie
-    print("\n--- Decision Path for the Selected Movie ---")
-    for i, value in enumerate(decision_path.toarray()[0]):
-        if value:
-            print(f"Rule {i + 1}: {rules.splitlines()[i]}")
+        # Show which rules were applied for the specific movie
+        print("\n--- Decision Path for the Selected Movie ---")
+        for i, value in enumerate(decision_path.toarray()[0]):
+            if value:
+                print(f"Rule {i + 1}: {rules.splitlines()[i]}")
+    except Exception as e:
+        print(f"Error explaining movie {movie_id}: {str(e)}")
 
 
 
@@ -115,20 +136,27 @@ y = feature_data['liked']
 tree_model = DecisionTreeClassifier(max_depth=3)
 tree_model.fit(X, y)
 
-# Example: Recommend movies for a user
-user_id = 1
-rated_movies = ratings[ratings['userId'] == user_id]['movieId'].unique()
-top_movies = hybrid_recommend(user_id, top_n=5)
+if __name__ == "__main__":
+    # Example: Recommend movies for a user
+    user_id = 1
+    
+    # Check if user exists
+    if user_id not in ratings['userId'].unique():
+        print(f"Error: User {user_id} not found in the dataset.")
+    else:
+        rated_movies = ratings[ratings['userId'] == user_id]['movieId'].unique()
+        top_movies = hybrid_recommend(user_id, top_n=5, alpha=alpha)
 
-print(f"Top recommendations for User {user_id}:")
-for title, score,_ in top_movies:
-    print(f"{title} (Hybrid Score: {score:.2f})")
+        print(f"Top recommendations for User {user_id}:")
+        for title, score, _ in top_movies:
+            print(f"{title} (Hybrid Score: {score:.2f})")
 
-# Explain recommendations
-print("\n--- Explanation for Top Recommendations ---")
-explain_hybrid_recommendations(user_id, top_movies, rated_movies)
+        # Explain recommendations
+        print("\n--- Explanation for Top Recommendations ---")
+        explain_hybrid_recommendations(user_id, top_movies, rated_movies, alpha=alpha)
 
-print(top_movies)
-# Decision Tree Explanation
-print("\n--- Decision Tree Explanation ---")
-decision_tree_explanation(top_movies[0][2])
+        print(top_movies)
+        # Decision Tree Explanation
+        print("\n--- Decision Tree Explanation ---")
+        if top_movies:
+            decision_tree_explanation(top_movies[0][2], tree_model, vectorizer)
