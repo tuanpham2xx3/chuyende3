@@ -1,5 +1,6 @@
 pandas>=1.3.0
-numpy>=1.21.0
+# scikit-surprise 1.1.3 cần NumPy < 2.x để compile trên Windows
+numpy<2.0
 scikit-learn>=1.0.0
-surprise>=1.1.0
+scikit-surprise==1.1.3
 
